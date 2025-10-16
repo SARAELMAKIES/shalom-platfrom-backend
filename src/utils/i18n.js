@@ -11,9 +11,7 @@ i18n
     preload: ['he', 'en'],
     backend: {
       loadPath: path.join(__dirname, '../locales/{{lng}}/translation.json')
-
     }
   });
 
 module.exports = i18n;
-

@@ -1,217 +1,190 @@
 // src/models/Comment.js
-const db = require('../config/db');
+const db = require('../db'); // ודא שקיים קובץ src/db.js שמייצא pool/connection עם .query או .execute
 
-class Comment {
-    /**
-     * יוצר/ת תגובה חדשה לפוסט או למיקום.
-     */
-    static async create(commentData) {
-        const { post_id, location_id, user_id, content, parent_id } = commentData;
-        if ((post_id && location_id) || (!post_id && !location_id)) {
-            throw new Error('Comment must be associated with either a post_id or a location_id, but not both.');
-        }
-        const sql = `
-    INSERT INTO comments (post_id, location_id, user_id, content, parent_id)
-    VALUES (?, ?, ?, ?, ?)
-`;
-const values = [post_id || null, location_id || null, user_id, content, parent_id || null];
-        const [result] = await db.execute(sql, values);
-        return { id: result.insertId, ...commentData, created_at: new Date().toISOString() };
-    }
+const Comment = {};
 
-    /**
-     * מקבל/ת תגובה לפי ה-ID שלה.
-     */
-    static async getById(id) {
-        const sql = `
-            SELECT c.*, u.name AS user_name, u.firebase_uid
-            FROM comments c
-            JOIN users u ON c.user_id = u.firebase_uid
-            WHERE c.id = ?
-        `;
-        const [rows] = await db.execute(sql, [id]);
-        return rows[0];
-    }
+/**
+ * יוצר/ת תגובה חדשה לפוסט או למיקום.
+ */
+Comment.create = async ({ location_id = null, post_id = null, user_id = null, content, parent_id = null, rating = 0, user_name = null, user_email = null, created_at = null }) => {
+  if (!content) throw new Error('Content is required');
+  // המר את התאריך לפורמט MySQL תקני
+  let createdAtValue;
+  if (created_at) {
+    // פורמט: 'YYYY-MM-DD HH:MM:SS'
+    const d = new Date(created_at);
+    createdAtValue = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
+  } else {
+    createdAtValue = null;
+  }
+  const query = `
+    INSERT INTO comments (post_id, location_id, user_id, content, parent_id, rating, user_name, user_email, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `;
+  const params = [post_id, location_id, user_id, content, parent_id, rating, user_name, user_email, createdAtValue];
+  const [result] = await db.query(query, params);
+  // החזר מבנה שמכיל את השדות לצורך Controller/Frontend
+  return {
+    id: result.insertId,
+    post_id,
+    location_id,
+    user_id,
+    content,
+    parent_id,
+    rating,
+    user_name,
+    user_email,
+    created_at: createdAtValue
+  };
+};
 
-    /**
-     * מקבל/ת את כל התגובות לפוסט ספציפי.
-     */
-    static async getCommentsByPostId(postId) {
-        const sql = `
-            SELECT
-                c.id,
-                c.content,
-                c.created_at,
-                u.name AS user_name,
-                c.user_id AS firebase_uid
-            FROM
-                comments c
-            JOIN
-                users u ON c.user_id = u.firebase_uid
-            WHERE c.post_id = ?
-            ORDER BY c.created_at ASC
-        `;
-        const [rows] = await db.execute(sql, [postId]);
-        return rows;
-    }
+/**
+ * מקבל/ת תגובה לפי ה-ID שלה.
+ */
+Comment.getById = async (id) => {
+  const query = `SELECT * FROM comments WHERE id = ? LIMIT 1`;
+  const [rows] = await db.query(query, [id]);
+  return rows[0] || null;
+};
 
-    /**
-     * מקבל/ת את כל התגובות למיקום ספציפי.
-     */
-    static async getCommentsByLocationId(locationId) {
-        const sql = `
-            SELECT
-                c.id,
-                c.content,
-                c.created_at,
-                u.name AS user_name,
-                c.user_id AS firebase_uid
-            FROM
-                comments c
-            JOIN
-                users u ON c.user_id = u.firebase_uid
-            WHERE c.location_id = ?
-            ORDER BY c.created_at ASC
-        `;
-        const [rows] = await db.execute(sql, [locationId]);
-        return rows;
-    }
+/**
+ * מוחק/ת תגובה לפי ID.
+ */
+Comment.delete = async (id) => {
+  const query = `DELETE FROM comments WHERE id = ?`;
+  const [result] = await db.query(query, [id]);
+  return result.affectedRows || 0;
+};
 
-    /**
-     * שיטה כללית לקבלת תגובות לפי סוג ו-ID של פריט.
-     */
-    static async getCommentsByItem(item_type, item_id) {
-        let sql;
-        let values = [item_id];
+/**
+ * מעדכן/ת תגובה לפי ID ובעלות.
+ * ישמש לעריכת תגובה על ידי בעליה.
+ */
+Comment.update = async (id, user_id, content) => {
+  const query = `UPDATE comments SET content = ? WHERE id = ? AND user_id = ?`;
+  const [result] = await db.query(query, [content, id, user_id]);
+  return result.affectedRows || 0;
+};
 
-        if (item_type === 'post') {
-            sql = `
-                SELECT c.*, u.name AS user_name, u.firebase_uid
-                FROM comments c
-                JOIN users u ON c.user_id = u.firebase_uid
-                WHERE c.post_id = ?
-                ORDER BY c.created_at DESC
-            `;
-        } else if (item_type === 'location') {
-            sql = `
-                SELECT c.*, u.name AS user_name, u.firebase_uid
-                FROM comments c
-                JOIN users u ON c.user_id = u.firebase_uid
-                WHERE c.location_id = ?
-                ORDER BY c.created_at DESC
-            `;
-        } else {
-            throw new Error('Invalid item_type provided for getCommentsByItem. Must be "post" or "location".');
-        }
+/**
+ * מעדכן/ת רק את תוכן התגובה לפי ה-ID שלה (ללא בדיקת בעלות).
+ * מיועד לשימוש על ידי אדמינים או כאשר הבעלות כבר נבדקה בקונטרולר.
+ * @param {number} commentId - ה-ID של התגובה לעדכון.
+ * @param {string} newContent - התוכן המעודכן של התגובה.
+ * @returns {number} מספר השורות שהושפעו (0 או 1).
+ */
+Comment.updateContentOnly = async (id, content) => {
+  const query = `UPDATE comments SET content = ? WHERE id = ?`;
+  const [result] = await db.query(query, [content, id]);
+  return result.affectedRows || 0;
+};
 
-        const [rows] = await db.execute(sql, values);
-        return rows;
-    }
+/**
+ * מקבל/ת את כל התגובות לפוסט ספציפי.
+ */
+Comment.getCommentsByPostId = async (postId) => {
+  const sql = `
+      SELECT
+          c.id,
+          c.content,
+          c.created_at,
+          u.name AS user_name,
+          c.user_id AS firebase_uid
+      FROM
+          comments c
+      JOIN
+          users u ON c.user_id = u.firebase_uid
+      WHERE c.post_id = ?
+      ORDER BY c.created_at ASC
+  `;
+  const [rows] = await db.execute(sql, [postId]);
+  return rows;
+};
 
-    /**
-     * מוחק/ת תגובה לפי ID.
-     */
-    static async delete(commentId) {
-        const sql = `DELETE FROM comments WHERE id = ?`;
-        const [result] = await db.execute(sql, [commentId]);
-        return result.affectedRows;
-    }
+/**
+ * מקבל/ת את כל התגובות למיקום ספציפי.
+ */
+Comment.getCommentsByLocationId = async (locationId) => {
+  const sql = `
+      SELECT
+          c.id,
+          c.content,
+          c.created_at,
+          u.name AS user_name,
+          c.user_id AS firebase_uid
+      FROM
+          comments c
+      JOIN
+          users u ON c.user_id = u.firebase_uid
+      WHERE c.location_id = ?
+      ORDER BY c.created_at ASC
+  `;
+  const [rows] = await db.execute(sql, [locationId]);
+  return rows;
+};
 
-    /**
-     * מעדכן/ת תגובה לפי ID ובעלות.
-     * ישמש לעריכת תגובה על ידי בעליה.
-     */
-    static async update(commentId, userId, newContent) {
-        const sql = `UPDATE comments SET content = ? WHERE id = ? AND user_id = ?`;
-        const [result] = await db.execute(sql, [newContent, commentId, userId]);
-        return result.affectedRows;
-    }
+/**
+ * שיטה כללית לקבלת תגובות לפי סוג ו-ID של פריט.
+ */
+Comment.getCommentsByItem = async (item_type, item_id) => {
+  let sql;
+  let values = [item_id];
 
-    /**
-     * מעדכן/ת רק את תוכן התגובה לפי ה-ID שלה (ללא בדיקת בעלות).
-     * מיועד לשימוש על ידי אדמינים או כאשר הבעלות כבר נבדקה בקונטרולר.
-     * @param {number} commentId - ה-ID של התגובה לעדכון.
-     * @param {string} newContent - התוכן המעודכן של התגובה.
-     * @returns {number} מספר השורות שהושפעו (0 או 1).
-     */
-    static async updateContentOnly(commentId, newContent) {
-        const sql = `UPDATE comments SET content = ? WHERE id = ?`;
-        const [result] = await db.execute(sql, [newContent, commentId]);
-        return result.affectedRows;
-    }
+  if (item_type === 'post') {
+      sql = `
+          SELECT c.*, u.name AS user_name, u.firebase_uid
+          FROM comments c
+          JOIN users u ON c.user_id = u.firebase_uid
+          WHERE c.post_id = ?
+          ORDER BY c.created_at DESC
+      `;
+  } else if (item_type === 'location') {
+      sql = `
+          SELECT c.*, u.name AS user_name, u.firebase_uid
+          FROM comments c
+          JOIN users u ON c.user_id = u.firebase_uid
+          WHERE c.location_id = ?
+          ORDER BY c.created_at DESC
+      `;
+  } else {
+      throw new Error('Invalid item_type provided for getCommentsByItem. Must be "post" or "location".');
+  }
 
-    /**
-     * מוחק/ת את כל התגובות ששייכות לפוסט מסוים.
-     * @param {number} postId - מזהה הפוסט.
-     * @returns {number} מספר השורות שנמחקו.
-     */
-    static async deleteCommentsByPostId(postId) {
-        const sql = `DELETE FROM comments WHERE post_id = ?`;
-        const [result] = await db.execute(sql, [postId]);
-        return result.affectedRows;
-    }
+  const [rows] = await db.execute(sql, values);
+  return rows;
+};
 
-    /**
-     * מוחק/ת את כל התגובות ששייכות למיקום מסוים.
-     * @param {number} locationId - מזהה המיקום.
-     * @returns {number} מספר השורות שנמחקו.
-     */
-    static async deleteCommentsByLocationId(locationId) {
-        const sql = `DELETE FROM comments WHERE location_id = ?`;
-        const [result] = await db.execute(sql, [locationId]);
-        return result.affectedRows;
-    }
-
-    static async getHierarchicalComments(itemType, itemId) {
-        const column = itemType === 'post' ? 'post_id' : 'location_id';
-    
-        const sql = `
-            WITH RECURSIVE comment_tree AS (
-                SELECT 
-                    c.id, c.content, c.created_at, c.user_id, c.parent_id,
-                    u.name AS user_name,
-                    0 AS depth
-                FROM comments c
-                JOIN users u ON c.user_id = u.firebase_uid
-                WHERE c.${column} = ? AND c.parent_id IS NULL
-    
-                UNION ALL
-    
-                SELECT 
-                    c.id, c.content, c.created_at, c.user_id, c.parent_id,
-                    u.name AS user_name,
-                    ct.depth + 1
-                FROM comments c
-                JOIN users u ON c.user_id = u.firebase_uid
-                JOIN comment_tree ct ON c.parent_id = ct.id
-            )
-            SELECT * FROM comment_tree ORDER BY created_at ASC;
-        `;
-    
-        const [rows] = await db.execute(sql, [itemId]);
-        return rows;
-    }
-
-     static async getCommentsByUserId(userId) {
-        const sql = `
-            SELECT 
-                c.*, 
-                u.name AS user_name, 
-                u.firebase_uid
-            FROM 
-                comments c
-            JOIN 
-                users u ON c.user_id = u.firebase_uid
-            WHERE 
-                c.user_id = ?
-            ORDER BY 
-                c.created_at DESC
-        `;
-        const [rows] = await db.execute(sql, [userId]);
-        return rows;
-    }
-
-    
-}
+/**
+ * מחזירה תגובות עם כל השדות כולל שדות משתמשים רלוונטיים
+ * @param {string} item_type - סוג הפריט (post או location)
+ * @param {number} item_id - מזהה הפריט
+ * @returns {Promise<Array>} - מערך של תגובות עם כל השדות הנדרשים
+ */
+Comment.getHierarchicalComments = async (item_type, item_id) => {
+  const whereClause = item_type === 'location' ? 'c.location_id = ?' : 'c.post_id = ?';
+  const query = `
+    SELECT
+      c.id,
+      c.post_id,
+      c.location_id,
+      c.parent_id,
+      c.user_id,
+      c.content,
+      c.created_at,
+      COALESCE(c.rating, 0) AS rating,
+      COALESCE(c.user_name, u.name) AS user_name,
+      COALESCE(c.user_email, u.email) AS user_email,
+      ? AS item_type
+    FROM comments c
+    LEFT JOIN users u ON u.firebase_uid = c.user_id
+    WHERE ${whereClause}
+    ORDER BY c.created_at ASC
+  `;
+  const params = [item_type, item_id];
+  const [rows] = await db.query(query, params);
+  return rows;
+};
 
 module.exports = Comment;
+
+// ודא שיש שדות: item_id, item_type, user_id, content, parent_id, rating, user_name, user_email, created_at

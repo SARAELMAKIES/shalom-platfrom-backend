@@ -7,44 +7,56 @@ const UserActions = require('../utils/UserActions');
 const commentsController = {
     addComment: async (req, res) => {
         try {
-            const { item_type, item_id, content, parent_id } = req.body;
-            const user_id = req.user ? req.user.firebase_uid : 'test_uid_commenter';
+            console.log("Incoming comment payload:", req.body); // בדיקת הנתונים שמגיעים
 
-            if (!item_type || !item_id || !content || !['post', 'location'].includes(item_type) || content.trim() === '') {
-                return res.status(400).json({ message: req.t('comments.invalid_input') });
-            }
-
-            let commentData = { user_id, content };
-            if (parent_id) commentData.parent_id = parent_id;
-            if (item_type === 'location') {
-                const location = await Location.getById(item_id);
-                if (!location) {
-                    return res.status(404).json({ message: req.t('comments.location_not_found') });
-                }
-                commentData.location_id = item_id;
-                await Location.incrementCommentCount(item_id);
-            } else if (item_type === 'post') {
-                const post = await Post.getById(item_id);
-                if (!post) {
-                    return res.status(404).json({ message: req.t('comments.post_not_found') });
-                }
-                commentData.post_id = item_id;
-                await Post.incrementCommentCount(item_id);
-            }
-
-            const newComment = await Comment.create(commentData);
-            await logEvent('ADD_COMMENT', `User ${user_id} added comment to ${item_type} ${item_id}`, user_id);
-            await UserActions.trackAction(
-                req.user.firebase_uid,
-                `comment_${item_type}`,
+            const {
+                item_id,
                 item_type,
-                item_id
-            );
+                user_id, // יכול להיות null/undefined
+                content,
+                parent_id = null,
+                rating = 0,
+                user_name = '',
+                user_email = '',
+                created_at = new Date().toISOString()
+            } = req.body;
 
-            res.status(201).json({ message: req.t('comments.added_success'), comment: newComment });
-        } catch (error) {
-            console.error('Error adding comment:', error);
-            res.status(500).json({ message: req.t('comments.add_error'), error: error.message });
+            if (!item_id || !item_type || !content) {
+                return res.status(400).json({ error: 'Missing required fields' });
+            }
+
+            if (!['post', 'location'].includes(item_type)) {
+                return res.status(400).json({ error: 'Invalid item_type. Must be "post" or "location".' });
+            }
+
+            // המרה ל-location_id או post_id לפי סוג
+            let location_id = null;
+            let post_id = null;
+            if (item_type === 'location') {
+                location_id = item_id;
+            } else if (item_type === 'post') {
+                post_id = item_id;
+            }
+
+            // צור תגובה חדשה
+            const comment = await Comment.create({
+                location_id,
+                post_id,
+                user_id,
+                content,
+                parent_id,
+                rating,
+                user_name,
+                user_email,
+                created_at
+            });
+
+            console.log("Comment created successfully:", comment); // לוג הצלחה
+
+            res.status(201).json(comment);
+        } catch (err) {
+            console.error('addComment error:', err); // בדיקת שגיאות
+            res.status(500).json({ error: 'Failed to add comment', details: err.message });
         }
     },
 
@@ -56,47 +68,13 @@ const commentsController = {
                 return res.status(400).json({ message: req.t('comments.invalid_input') });
             }
 
+            // שלוף מה-DB מערך שטוח של תגובות
             const commentsFlat = await Comment.getHierarchicalComments(item_type, item_id);
-
-            // בניית עץ תגובות מהפלט השטוח
-            const commentMap = {};
-            const roots = [];
-
-            commentsFlat.forEach(comment => {
-                comment.replies = [];
-                commentMap[comment.id] = comment;
-            });
-
-            commentsFlat.forEach(comment => {
-                if (comment.parent_id) {
-                    commentMap[comment.parent_id]?.replies.push(comment);
-                } else {
-                    roots.push(comment);
-                }
-            });
-
-            res.status(200).json(roots);
+            // החזר את המערך השטוח (לא roots!)
+            res.status(200).json(commentsFlat);
         } catch (error) {
             console.error('Error fetching hierarchical comments:', error);
-            res.status(500).json({ message: req.t('comments.fetch_error'), error: error.message });
-        }
-    },
-
-
-    // פונקציה חדשה לשליפת תגובות לפי פרמטרי קוורי
-    getCommentsByItemByQuery: async (req, res) => {
-        try {
-            const { itemType, itemId } = req.query; // משתמשים ב-req.query
-
-            if (!itemType || !itemId || !['post', 'location'].includes(itemType)) {
-                return res.status(400).json({ message: req.t('comments.invalid_input') });
-            }
-
-            const comments = await Comment.getCommentsByItem(itemType, itemId);
-            res.status(200).json(comments);
-        } catch (error) {
-            console.error('Error fetching comments by query params:', error);
-            res.status(500).json({ message: req.t('comments.fetch_error'), error: error.message });
+            res.status(500).json({ message: 'Failed to fetch comments', error: error.message });
         }
     },
 
@@ -110,8 +88,6 @@ const commentsController = {
                 return res.status(404).json({ message: req.t('comments.not_found') });
             }
 
-            // לוגיקת הרשאות למחיקה
-            // המשתמש יכול למחוק אם הוא בעל התגובה או אם הוא אדמין
             if (comment.user_id !== user_id && req.user.role !== 'admin') {
                 return res.status(403).json({ message: req.t('comments.unauthorized_delete') });
             }

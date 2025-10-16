@@ -1,49 +1,102 @@
 // src/controllers/postsController.js
+const multer = require('multer');
 const Post = require('../models/Post');
 const Category = require('../models/Category');
 const User = require('../models/User');
 const Location = require('../models/Location');
 const logEvent = require('../utils/logEvent');
 const UserActions = require('../utils/UserActions');
+const path = require('path');
+const upload = multer({ dest: path.join(__dirname, '..', 'uploads/') });
+
 
 const postsController = {
 
     // פונקציה לקבלת כל הפוסטים
-    getAllPosts: async (req, res) => {
-        try {
-            const { page = 1, limit = 6 } = req.query;
-            const offset = (parseInt(page) - 1) * parseInt(limit);
+    // getAllPosts: async (req, res) => {
+    //     try {
+    //         const { page = 1, limit = 6 } = req.query;
+    //         const offset = (parseInt(page) - 1) * parseInt(limit);
 
-            const { items, totalCount } = await Post.getAll({
-                limit: parseInt(limit),
-                offset
+    //         const { items, totalCount } = await Post.getAll({
+    //             limit: parseInt(limit),
+    //             offset
+    //         });
+
+    //         const hasMore = offset + parseInt(limit) < totalCount;
+
+    //         res.status(200).json({
+    //             items,
+    //             hasMore
+    //         });
+
+    //     } catch (error) {
+    //         console.error('Error fetching posts:', error);
+    //         res.status(500).json({ message: req.t('posts.fetch_error'), error: error.message });
+    //     }
+    // },
+    // פונקציה מאוחדת לקבלת פוסטים עם פילטרים ופגינציה
+    // היא מטפלת בכל המקרים: כל הפוסטים, פוסטים לפי קטגוריה ופוסטים לפי משתמש.
+    getPosts: async (req, res) => {
+        try {
+            // קבלת פרמטרים מפגינציה וסינון מתוך השאילתה (query parameters)
+            const page = parseInt(req.query.page) || 1;
+            const limit = parseInt(req.query.limit) || 6;
+            const userId = req.query.userId || null;
+            // תמיכה בקטגוריה לפי id מה-frontend
+            const categoryId = req.query.category_id || req.query.categoryId || null;
+
+            // בדיקת קיום הקטגוריה אם צוינה
+            if (categoryId) {
+                const category = await Category.getById(categoryId);
+                if (!category) {
+                    return res.status(404).json({ message: req.t('posts.category_not_found', { id: categoryId }) });
+                }
+            }
+
+            // בדיקת קיום המשתמש אם צוין
+            if (userId) {
+                const user = await User.getById(userId);
+                if (!user) {
+                    return res.status(404).json({ message: req.t('posts.user_not_found', { id: userId }) });
+                }
+            }
+
+            // קריאה לפונקציה חדשה במודל שתבצע את הסינון והפגינציה במסד הנתונים
+            const { items, totalCount } = await Post.getFilteredAndPaginated({
+                page,
+                limit,
+                userId,
+                categoryId,
+                requestorId: req.user?.firebase_uid,
             });
 
-            const hasMore = offset + parseInt(limit) < totalCount;
+            // חישוב האם ישנם עוד פוסטים בעמודים הבאים
+            const hasMore = (page * limit) < totalCount;
 
             res.status(200).json({
                 items,
                 hasMore
             });
-
         } catch (error) {
             console.error('Error fetching posts:', error);
-            res.status(500).json({ message: req.t('posts.fetch_error'), error: error.message });
+            // Return only a user-friendly message (avoid sending nested error objects that frontend may try to render)
+            res.status(500).json({ message: req.t('posts.fetch_error') });
         }
     },
-
 
     // פונקציה ליצירת פוסט חדש
     createPost: async (req, res) => {
         try {
-            const { title, content, images, category_id, location_id } = req.body;
-
-            if (!title || !content || !category_id || (images !== undefined && !Array.isArray(images))) {
-                console.log('Missing fields for post creation:', { title, content, images, category_id });
-                return res.status(400).json({ message: req.t('posts.missing_fields') });
+            const { title, content, category_id, location_id } = req.body;
+            let images = req.body.images || [];
+            if (req.files && req.files.length > 0) {
+                images = req.files.map(file => file.filename); // שמור רק את שם הקובץ
             }
-
-            const finalImages = Array.isArray(images) ? images : [];
+            // ודא שכל השדות קיימים
+            if (!title || !content || !category_id || !Array.isArray(images)) {
+                return res.status(400).json({ message: 'Missing fields for post creation' });
+            }
 
             const category = await Category.getById(category_id);
             if (!category) {
@@ -74,16 +127,18 @@ const postsController = {
                 finalLocationId = location_id;
             }
 
+            // תיקון: השתמש ב-images ולא ב-finalImages
             const postData = {
                 title,
                 content,
-                images: finalImages,
+                images, // כאן היה finalImages
                 user_id,
                 category_id,
                 location_id: finalLocationId
             };
 
             const newPost = await Post.create(postData);
+
             await logEvent(
                 'CREATE',
                 `User ${user_id} created post "${title}"`,
@@ -108,27 +163,15 @@ const postsController = {
 
     // פונקציה לקבלת פוסט לפי ID
     getPostById: async (req, res) => {
-        console.log('Current user (getPostById):', req.user);
-
         try {
-            const post = await Post.getById(req.params.id);
-            if (!post) {
-                return res.status(404).json({ message: req.t('posts.not_found') });
-            }
-
-
-            // ודא ש-req.user.firebase_uid קיים לפני מעקב פעולה
-            if (req.user && req.user.firebase_uid) {
-                await UserActions.trackAction(
-                    req.user.firebase_uid,
-                    'view_post',
-                    'post',
-                    post.id
-                );
+            const post = await Post.getById(req.params.id); // ← תיקון כאן
+            if (post) {
+                // הוספת item_type לקריאה ל-logEvent
+                await logEvent('VIEW_POST', `Post ${req.params.id} viewed`, req.user?.firebase_uid, req.params.id, 'post');
+                res.json(post);
             } else {
-                console.warn('getPostById: req.user or firebase_uid missing for tracking action.');
+                res.status(404).json({ message: 'Post not found' });
             }
-            res.status(200).json(post);
         } catch (error) {
             console.error('Error fetching post by ID:', error);
             res.status(500).json({ message: req.t('posts.fetch_error'), error: error.message });
@@ -154,51 +197,50 @@ const postsController = {
     updatePost: async (req, res) => {
         try {
             const { id } = req.params;
-            const { title, content, images, category_id, location_id } = req.body; // שליפת שדות ספציפיים
-
+            const { title, content, images, category_id, location_id } = req.body;
             const userId = req.user ? req.user.firebase_uid : null;
 
             if (!userId) {
-                console.error('updatePost: User ID is missing from req.user', req.user);
                 return res.status(401).json({ message: req.t('posts.unauthorized') });
             }
 
-            // קרא את המשתמש מה-DB רק פעם אחת
             const user = await User.getById(userId);
-            if (!user) { // אם המשתמש לא נמצא ב-DB
-                console.error(`updatePost: User ${userId} not found in DB.`);
-                return res.status(404).json({ message: req.t('posts.user_not_found', { id: userId }) });
-            }
-            const isAdmin = user.role === 'admin';
+            const isAdmin = user && user.role === 'admin';
 
-            // בדיקה אם הפוסט קיים ולא מחוק לפני בדיקת בעלות
             const existingPost = await Post.getById(id);
-            if (!existingPost) {
+            if (!existingPost || existingPost.is_deleted) {
                 return res.status(404).json({ message: req.t('posts.not_found') });
-            }
-            // אם הפוסט נמצא אבל מסומן כמחוק, עדיין לא ניתן לעדכן אותו
-            if (existingPost.is_deleted) {
-                return res.status(404).json({ message: req.t('posts.already_deleted') });
             }
 
             const isOwner = await Post.isOwner(id, userId);
-
             if (!isOwner && !isAdmin) {
                 return res.status(403).json({ message: req.t('posts.forbidden_update') });
             }
 
-            // בניית אובייקט עם השדות שרוצים לעדכן בלבד
             const postDataToUpdate = {};
+            // ... (הקוד הקיים לבניית postDataToUpdate) ...
             if (title !== undefined) postDataToUpdate.title = title;
             if (content !== undefined) postDataToUpdate.content = content;
             if (images !== undefined) {
-                // ודא ש-images הוא מערך
                 if (!Array.isArray(images)) {
                     return res.status(400).json({ message: req.t('posts.invalid_images_format') });
                 }
+                // שלב 1: אם יש תמונות חדשות, מחק את הישנות
+                if (existingPost.images && existingPost.images.length > 0) {
+                    const uploadsDir = path.join(__dirname, '../uploads');
+                    for (const imageName of existingPost.images) {
+                        try {
+                            const imagePath = path.join(uploadsDir, imageName);
+                            await fs.unlink(imagePath);
+                            console.log(`Deleted old image during update: ${imageName}`);
+                        } catch (err) {
+                            console.error(`Error deleting old image: ${imageName}`, err);
+                        }
+                    }
+                }
                 postDataToUpdate.images = images;
             }
-            // אם category_id נשלח, ודא שהוא תקין
+
             if (category_id !== undefined) {
                 const category = await Category.getById(category_id);
                 if (!category || category.type !== 'post') {
@@ -206,9 +248,9 @@ const postsController = {
                 }
                 postDataToUpdate.category_id = category_id;
             }
-            // אם location_id נשלח, ודא שהוא תקין
+
             if (location_id !== undefined) {
-                if (location_id !== null) { // אם לא null, ודא שהמיקום קיים
+                if (location_id !== null) {
                     const locationExists = await Location.getById(location_id);
                     if (!locationExists) {
                         return res.status(404).json({ message: req.t('posts.invalid_location_update') });
@@ -217,21 +259,14 @@ const postsController = {
                 postDataToUpdate.location_id = location_id;
             }
 
-            // אם אין שדות לעדכון, החזר 400
             if (Object.keys(postDataToUpdate).length === 0) {
                 return res.status(400).json({ message: req.t('posts.no_fields_to_update') });
             }
 
             const affectedRows = await Post.update(id, postDataToUpdate);
-            if (affectedRows === 0) {
-                return res.status(200).json({ message: req.t('posts.update_no_actual_change') });
-            }
+
             if (affectedRows > 0) {
-                await logEvent(
-                    'UPDATE',
-                    `User ${userId} updated post ${id}`,
-                    userId
-                );
+                await logEvent('UPDATE', `User ${userId} updated post ${id}`, userId);
             }
 
             res.status(200).json({ message: req.t('posts.update_success') });
@@ -243,92 +278,168 @@ const postsController = {
 
     // פונקציה למחיקת פוסט
     deletePost: async (req, res) => {
-        console.log('Current user (deletePost):', req.user);
-
         try {
             const postId = req.params.id;
             const userId = req.user ? req.user.firebase_uid : null;
 
             if (!userId) {
-                console.error('deletePost: User ID is missing from req.user', req.user);
                 return res.status(401).json({ message: req.t('posts.unauthorized') });
             }
 
-            // קרא את המשתמש מה-DB רק פעם אחת
             const user = await User.getById(userId);
-            if (!user) { // אם המשתמש לא נמצא ב-DB
-                console.error(`deletePost: User ${userId} not found in DB.`);
+            if (!user) {
                 return res.status(404).json({ message: req.t('posts.user_not_found', { id: userId }) });
             }
             const isAdmin = user.role === 'admin';
 
-            // בדוק אם הפוסט קיים
-            const postExists = await Post.getById(postId);
-            if (!postExists) {
+            // קבלת הפוסט כדי לבדוק קיום ולקבל את שמות התמונות
+            const postToDelete = await Post.getById(postId);
+            if (!postToDelete || postToDelete.is_deleted) {
                 return res.status(404).json({ message: req.t('posts.not_found') });
             }
 
-            let affectedRows;
-
-            if (isAdmin) {
-                // אם אדמין – מחיקה רכה (soft delete)
-                affectedRows = await Post.softDelete(postId);
-                if (affectedRows === 0) {
-                    return res.status(200).json({ message: req.t('posts.already_deleted_by_admin') });
-                }
-                await logEvent(
-                    'DELETE',
-                    `Admin ${userId} soft deleted post ${postId}`,
-                    userId
-                );
-
-                res.status(200).json({ message: req.t('posts.soft_delete_success') });
-
-            } else {
-                // אם הבעלים – בדיקת בעלות ומחיקה פיזית (hard delete)
-                const isOwner = await Post.isOwner(postId, userId);
-                if (!isOwner) {
-                    return res.status(403).json({ message: req.t('posts.forbidden_delete') });
-                }
-                affectedRows = await Post.delete(postId); // מחיקה פיזית
-                if (affectedRows === 0) {
-                    return res.status(404).json({ message: req.t('posts.not_found_for_delete') });
-                }
-                await logEvent(
-                    'DELETE',
-                    `User ${userId} deleted post ${postId}`,
-                    userId
-                );
-
-                res.status(200).json({ message: req.t('posts.hard_delete_success') });
+            const isOwner = await Post.isOwner(postId, userId);
+            if (!isOwner && !isAdmin) {
+                return res.status(403).json({ message: req.t('posts.forbidden_delete') });
             }
+
+            // נשתמש בפונקציה אחת מותאמת אישית שתטפל בשני המקרים
+            const result = await Post.performDelete(postId, isAdmin);
+            const affectedRows = result.affectedRows;
+
+            if (affectedRows > 0) {
+                // אם המחיקה לא הייתה מחיקה רכה, מחק את התמונות הפיזיות
+                if (result.imagesToDelete && result.imagesToDelete.length > 0) {
+                    const uploadsDir = path.join(__dirname, '../uploads');
+                    for (const imageName of result.imagesToDelete) {
+                        try {
+                            const imagePath = path.join(uploadsDir, imageName);
+                            await fs.unlink(imagePath);
+                            console.log(`Deleted image: ${imageName}`);
+                        } catch (err) {
+                            console.error(`Error deleting image: ${imageName}`, err);
+                        }
+                    }
+                }
+            }
+
+            if (affectedRows === 0) {
+                return res.status(404).json({ message: req.t('posts.not_found_for_delete') });
+            }
+
+            await logEvent('DELETE', `User ${userId} deleted post ${postId} ${isAdmin ? '(admin soft delete)' : ''}`, userId);
+
+            res.status(200).json({ message: req.t('posts.delete_success') });
 
         } catch (error) {
             console.error('Error deleting post:', error);
             res.status(500).json({ message: req.t('posts.delete_error'), error: error.message });
         }
     },
+    incrementViews: async (req, res) => {
+        try {
+            const postId = req.params.id;
+            // העלה את view_count ב-1
+            const updated = await Post.incrementViewCount(postId);
+            if (!updated) {
+                return res.status(404).json({ error: 'Post not found' });
+            }
+            res.json({ views: updated.view_count });
+        } catch (error) {
+            console.error('Error incrementing post views:', error);
+            res.status(500).json({ error: 'Failed to increment views' });
+        }
+    },
 
     // פונקציה לקבלת פוסטים לפי קטגוריה
-    getPostsByCategory: async (req, res) => {
+    // getPostsByCategory: async (req, res) => {
+    //     try {
+    //         const { categoryId } = req.query;
+
+    //         if (!categoryId) {
+    //             return res.status(400).json({ message: req.t('posts.missing_category_query') });
+    //         }
+
+    //         const category = await Category.getById(categoryId);
+    //         if (!category) {
+    //             return res.status(404).json({ message: req.t('posts.category_not_found', { id: categoryId }) });
+    //         }
+
+    //         const posts = await Post.getByCategoryId(categoryId);
+    //         res.status(200).json(posts);
+    //     } catch (error) {
+    //         console.error('Error fetching posts by category:', error);
+    //         res.status(500).json({ message: req.t('posts.fetch_by_category_error'), error: error.message });
+    //     }
+    // },
+    // הוספת פונקציית עזר לניקוי נתיבי תמונות הפוסטים
+    cleanupPostImagePaths: async (req, res) => {
         try {
-            const { categoryId } = req.query;
-
-            if (!categoryId) {
-                return res.status(400).json({ message: req.t('posts.missing_category_query') });
+            const db = require('../config/db');
+            
+            // Get all posts with images
+            const [posts] = await db.query('SELECT id, images FROM posts WHERE images IS NOT NULL');
+            let updatedCount = 0;
+            
+            for (const post of posts) {
+              if (!post.images) continue;
+              
+              try {
+                // Parse images JSON
+                let imagesArr;
+                if (typeof post.images === 'string') {
+                  try {
+                    imagesArr = JSON.parse(post.images);
+                  } catch {
+                    imagesArr = [post.images];
+                  }
+                } else {
+                  imagesArr = post.images;
+                }
+                
+                if (!Array.isArray(imagesArr)) {
+                  imagesArr = [imagesArr];
+                }
+                
+                // Clean paths
+                const cleanedImages = imagesArr.map(img => {
+                  if (!img) return null;
+                  
+                  if (typeof img === 'string') {
+                    // Extract filename from any path format
+                    if (img.includes('\\') || img.includes('/')) {
+                      const parts = img.split(/[\\\/]/);
+                      return parts[parts.length - 1];
+                    }
+                    return img;
+                  }
+                  
+                  return null;
+                }).filter(Boolean);
+                
+                if (cleanedImages.length > 0) {
+                  // Update the post with cleaned image paths
+                  await db.query('UPDATE posts SET images = ? WHERE id = ?', 
+                    [JSON.stringify(cleanedImages), post.id]);
+                  updatedCount++;
+                }
+              } catch (err) {
+                console.error(`Error processing post ${post.id}:`, err);
+              }
             }
-
-            const category = await Category.getById(categoryId);
-            if (!category) {
-                return res.status(404).json({ message: req.t('posts.category_not_found', { id: categoryId }) });
-            }
-
-            const posts = await Post.getByCategoryId(categoryId);
-            res.status(200).json(posts);
-        } catch (error) {
-            console.error('Error fetching posts by category:', error);
-            res.status(500).json({ message: req.t('posts.fetch_by_category_error'), error: error.message });
-        }
+            
+            res.json({
+              success: true,
+              message: `Cleaned up images for ${updatedCount} posts`
+            });
+          } catch (err) {
+            console.error('Error in cleanup:', err);
+            res.status(500).json({
+              success: false,
+              message: 'Error cleaning up image paths',
+              error: err.message
+            });
+          }
     }
 };
 

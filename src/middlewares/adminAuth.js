@@ -1,23 +1,40 @@
+
 // src/middlewares/adminAuth.js
-const { ADMIN_UID } = require('../config/index');
-const isAdminUser = require('../utils/UserActions');
+const User = require('../models/User');
 
 const adminAuth = async (req, res, next) => {
+    try {
+        // לוג: מה יש ב-req.user?
+        console.log('adminAuth: req.user:', req.user);
+        if (!req.user || !req.user.firebase_uid) {
+            console.log('adminAuth: missing req.user or firebase_uid');
+            return res.status(401).json({ error: 'Unauthorized: User authentication missing or incomplete.' });
+        }
 
-    if (!req.user) {
-        return res.status(401).json({ error: 'Unauthorized: User not authenticated.' });
-    }
+        // שלוף את המשתמש מה-DB כדי לבדוק את התפקיד
+        let user = req.user;
+        if (!user.role) {
+            const dbUser = await User.getById(req.user.firebase_uid);
+            console.log('adminAuth: dbUser:', dbUser);
+            if (!dbUser) {
+                console.log('adminAuth: user not found in DB');
+                return res.status(401).json({ error: 'Unauthorized: User not found in database.' });
+            }
+            user.role = dbUser.role;
+            req.user.role = dbUser.role;
+        }
 
-    // בדיקה לפי UID, אפשר להוסיף גם בדיקת role אם רוצים
-    if (req.user.firebase_uid !== ADMIN_UID) {
-        return res.status(403).json({ error: 'Forbidden: Requires administrator privileges.' });
+        console.log('adminAuth: user.role:', user.role);
+        if (user.role !== 'admin') {
+            console.log('adminAuth: forbidden, user.role:', user.role);
+            return res.status(403).json({ error: 'Forbidden: Requires administrator privileges.' });
+        }
+        console.log('adminAuth: user is admin, access granted');
+        next();
+    } catch (err) {
+        console.error('adminAuth error:', err);
+        return res.status(500).json({ error: 'Internal server error in adminAuth.' });
     }
-
-    const isAdmin = await isAdminUser(req.user.firebase_uid);
-    if (!isAdmin) {
-        return res.status(403).json({ error: 'Forbidden: Requires administrator privileges.' });
-    }
-    next();
 };
 
 module.exports = adminAuth;

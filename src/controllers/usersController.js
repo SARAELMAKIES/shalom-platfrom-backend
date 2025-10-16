@@ -14,11 +14,35 @@ const admin = require('../firebase/fireBaseAdmin'); // ייבוא המודול �
 
 // הגדרת אובייקט הבקר
 const usersController = {
+    // בקר ציבורי: סיכום פעילות ציבורי של משתמש
+    getUserPublicSummary: async (req, res) => {
+        try {
+            const firebaseUid = req.params.firebaseUid;
+            // שלוף נתונים ציבוריים בלבד
+            // פוסטים
+            const [posts] = await db.execute('SELECT COUNT(*) as totalPosts FROM posts WHERE created_by = ?', [firebaseUid]);
+            // מיקומים
+            const [locations] = await db.execute('SELECT COUNT(*) as totalLocations FROM locations WHERE created_by = ?', [firebaseUid]);
+            // לייקים שהתקבלו
+            const [likes] = await db.execute('SELECT COUNT(*) as totalLikesReceived FROM votes WHERE item_owner_id = ? AND value = 1', [firebaseUid]);
+            // תגובות שהתקבלו
+            const [comments] = await db.execute('SELECT COUNT(*) as totalCommentsReceived FROM comments WHERE post_owner_id = ?', [firebaseUid]);
+            res.json({
+                totalPosts: posts[0]?.totalPosts || 0,
+                totalLocations: locations[0]?.totalLocations || 0,
+                totalLikesReceived: likes[0]?.totalLikesReceived || 0,
+                totalCommentsReceived: comments[0]?.totalCommentsReceived || 0
+            });
+        } catch (error) {
+            console.error('Error fetching public user summary:', error);
+            res.status(500).json({ error: 'Failed to fetch public user summary' });
+        }
+    },
 
     // פונקציית בקר ליצירת משתמש
     createUser: async (req, res) => {
         try {
-            const { idToken, name, role, city } = req.body;
+            const { idToken, name, role, city, address } = req.body;
 
             if (!idToken || !name) {
                 return res.status(400).json({ message: req.t('users.missing_fields') });
@@ -51,7 +75,8 @@ const usersController = {
                     name,
                     email,
                     role: role || 'user',
-                    city: city || null
+                    city: city || null,
+                    address: address || null
                 });
                 console.log('User created successfully in the database.');
             } catch (dbError) {
@@ -464,6 +489,19 @@ const usersController = {
         } catch (error) {
             console.error('Error fetching user profile:', error);
             res.status(500).json({ message: req.t('users.profile_fetch_error'), error: error.message });
+        }
+    },
+
+    getUserById: async (req, res) => {
+        try {
+            const firebaseUid = req.params.firebaseUid;
+            const user = await User.getById(firebaseUid);
+            if (!user) {
+                return res.status(404).json({ error: 'User not found' });
+            }
+            res.json(user); // ← ודא שמחזיר את כל השדות: name, email, city, role, created_at וכו'
+        } catch (err) {
+            res.status(500).json({ error: 'Failed to fetch user profile' });
         }
     }
 };

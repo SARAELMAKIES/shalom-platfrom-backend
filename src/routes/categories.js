@@ -3,7 +3,7 @@ const express = require('express');
 const router = express.Router();
 const categoriesController = require('../controllers/categoriesController');
 
-// GET all categories
+// GET all categories (with optional type filter)
 router.get('/', categoriesController.getAllCategories);
 // POST create a new category (Admin only)
 router.post('/', categoriesController.createCategory);

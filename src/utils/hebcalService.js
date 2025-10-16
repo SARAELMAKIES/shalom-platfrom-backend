@@ -2,7 +2,7 @@
 const axios = require('axios');
 
 const HEBCAL_API_BASE_URL = 'https://www.hebcal.com/shabbat';
-
+const HEBCAL_CALENDAR_BASE_URL = 'https://www.hebcal.com/hebcal';
 /**
  * פונקציה לשליפת זמני כניסת שבת (הדלקת נרות) ויציאת שבת (הבדלה) מ-Hebcal API.
  * @param {number} latitude - קו רוחב של המיקום.
@@ -68,6 +68,34 @@ async function getShabbatTimes(latitude, longitude, tzid, candleLightingOffset =
     }
 }
 
+async function getHebcalEvents(lat, lng, tzid) {
+    try {
+        const params = {
+            v: 1,
+            cfg: 'json',
+            maj: 'on', // הכללת חגים גדולים
+            mod: 'on', // הכללת חגים קטנים
+            nx: 'on', // הכללת פרשת השבוע
+            geo: 'pos',
+            latitude: lat,
+            longitude: lng,
+            tzid: tzid
+        };
+
+        const response = await axios.get(HEBCAL_CALENDAR_BASE_URL, { params });
+        
+        if (response.data.error) {
+            throw new Error(response.data.error);
+        }
+
+        return response.data;
+    } catch (error) {
+        console.error('שגיאה בשליפת נתונים מ-Hebcal:', error.message);
+        throw new Error('שגיאה בשליפת נתונים מהשירות החיצוני.');
+    }
+}
+
 module.exports = {
+    getHebcalEvents,    
     getShabbatTimes
 };

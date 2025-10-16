@@ -44,15 +44,43 @@ const getReports = async (req, res) => {
       return res.status(403).json({ message: req.t('reports.access_denied') });
     }
 
-    const reports = await Report.getAll();
-    return res.json({ reports });
+      let reports = await Report.getAll();
+      console.log('getReports: Report.getAll() result:', reports);
+      if (!Array.isArray(reports)) {
+        reports = reports ? [reports] : [];
+      }
+      return res.json({ reports });
   } catch (error) {
     console.error('Error fetching reports:', error);
     return res.status(500).json({ message: req.t('reports.fetch_error'), error: error.message });
   }
 };
 
+// עדכון סטטוס דיווח
+const updateReportStatus = async (req, res) => {
+  try {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ message: req.t('reports.access_denied') });
+    }
+    const reportId = req.params.id;
+    const { newStatus } = req.body;
+    if (!['open', 'in_review', 'pending_action', 'resolved'].includes(newStatus)) {
+      return res.status(400).json({ message: 'Invalid status value' });
+    }
+    const updated = await Report.updateStatus(reportId, newStatus);
+    if (!updated) {
+      return res.status(404).json({ message: 'Report not found' });
+    }
+    await logEvent('UPDATE', `Admin changed report ${reportId} status to ${newStatus}`, req.user.firebase_uid);
+    return res.json({ message: 'Status updated successfully' });
+  } catch (error) {
+    console.error('Error updating report status:', error);
+    return res.status(500).json({ message: 'Failed to update status', error: error.message });
+  }
+};
+
 module.exports = {
   createReport,
   getReports,
+  updateReportStatus,
 };

@@ -4,9 +4,51 @@ const Location = require('../models/Location');
 const Post = require('../models/Post');
 const logEvent = require('../utils/logEvent');
 const UserActions = require('../utils/UserActions');
+const db = require('../config/db'); // ← תיקון: ייבוא נכון של pool
 
 
 const votesController = {
+
+    // שליפה של כל הלייקים לפריט
+    getLikes: async (req, res) => {
+        try {
+            const { itemType, itemId } = req.params;
+            // במקום Vote.findAll(...), השתמש ב-db.query:
+            const [rows] = await db.query(
+                'SELECT * FROM votes WHERE item_type = ? AND item_id = ?',
+                [itemType, itemId]
+            );
+            res.status(200).json({ likes: rows });
+        } catch (error) {
+            console.error('Error in getLikes:', error);
+            res.status(500).json({ message: 'Internal server error' });
+        }
+    },
+    // הוסף בתוך האובייקט votesController
+    getUserVotes: async (req, res) => {
+        try {
+            const userId = req.user.firebase_uid; // קבלת ה-ID מה-auth middleware
+            const votes = await Vote.getByUserId(userId);
+            res.status(200).json({ votes });
+        } catch (error) {
+            console.error('Error in getUserVotes:', error);
+            res.status(500).json({ message: 'Internal server error' });
+        }
+    },
+    // שליפה של ספירת הלייקים לפריט
+    getLikeCount: async (req, res) => {
+        try {
+            const { itemType, itemId } = req.params;
+            const count = await Vote.count({
+                where: { item_type: itemType, item_id: itemId, value: 1 }
+            });
+            res.status(200).json({ count });
+        } catch (error) {
+            console.error('Error in getLikeCount:', error);
+            res.status(500).json({ message: 'Internal server error' });
+        }
+    },
+
 
     addOrUpdateVote: async (req, res) => {
 
@@ -55,30 +97,29 @@ const votesController = {
             const { action, delta_like_count } = await Vote.upsert({ user_id, item_type, item_id, value });
             console.log('Vote.upsert returned:', { action, delta_like_count }); // <--- חדש
 
-            let message;
             // 4. עדכן את מונה הלייקים של הפריט רק אם היה שינוי ב-delta_like_count
+            /*
             if (delta_like_count !== 0) {
-                console.log(`Delta like count is ${delta_like_count}. Attempting to update target model.`); // <--- חדש
+                console.log(`Delta like count is ${delta_like_count}. Attempting to update target model.`);
                 if (delta_like_count > 0) {
-                    // וודא ש-targetModel.incrementLikeCount היא פונקציה
                     if (typeof targetModel.incrementLikeCount !== 'function') {
-                        console.error(`Error: targetModel.incrementLikeCount is not a function for ${item_type}.`); // <--- חובה
+                        console.error(`Error: targetModel.incrementLikeCount is not a function for ${item_type}.`);
                         return res.status(500).json({ message: req.t('votes.error'), error: 'Model incrementLikeCount method missing.' });
                     }
                     await targetModel.incrementLikeCount(item_id, delta_like_count);
-                    console.log(`Successfully incremented like count by ${delta_like_count} for ${item_type} ID ${item_id}`); // <--- חדש
+                    console.log(`Successfully incremented like count by ${delta_like_count} for ${item_type} ID ${item_id}`);
                 } else if (delta_like_count < 0) {
-                    // וודא ש-targetModel.decrementLikeCount היא פונקציה
                     if (typeof targetModel.decrementLikeCount !== 'function') {
-                        console.error(`Error: targetModel.decrementLikeCount is not a function for ${item_type}.`); // <--- חובה
+                        console.error(`Error: targetModel.decrementLikeCount is not a function for ${item_type}.`);
                         return res.status(500).json({ message: req.t('votes.error'), error: 'Model decrementLikeCount method missing.' });
                     }
                     await targetModel.decrementLikeCount(item_id, Math.abs(delta_like_count));
-                    console.log(`Successfully decremented like count by ${Math.abs(delta_like_count)} for ${item_type} ID ${item_id}`); // <--- חדש
+                    console.log(`Successfully decremented like count by ${Math.abs(delta_like_count)} for ${item_type} ID ${item_id}`);
                 }
             } else {
-                console.log('Delta like count is 0. No update needed for target model.'); // <--- חדש
+                console.log('Delta like count is 0. No update needed for target model.');
             }
+            */
 
             // 5. קבע הודעה למשתמש בהתאם לפעולה שבוצעה
             switch (action) {
@@ -111,7 +152,7 @@ const votesController = {
 
             await UserActions.trackAction(
                 req.user.firebase_uid,
-                `vote_${item_type}`, 
+                `vote_${item_type}`,
                 item_type,
                 item_id
             );
@@ -135,25 +176,27 @@ const votesController = {
             console.log('--- End addOrUpdateVote (finally block) ---'); // <--- חדש
         }
     },
-     deleteVote: async (req, res) => {
-    try {
-        const { userId, itemType, itemId } = req.params;
-        console.log(`[Controller] Request to delete vote for user ${userId} on ${itemType} ${itemId}`);
+    deleteVote: async (req, res) => {
+        try {
+            const userId = req.user.firebase_uid; // מה-auth middleware
 
-        // הקונטרולר מפעיל את הפונקציה המתאימה מהמודל
-        const affectedRows = await Vote.delete(userId, itemType, itemId);
+            const { itemType, itemId } = req.params;
+            console.log(`[Controller] Request to delete vote for user ${userId} on ${itemType} ${itemId}`);
 
-        if (affectedRows > 0) {
-            res.status(200).json({ success: true, message: 'Vote removed successfully' });
-        } else {
-            res.status(404).json({ success: false, message: 'Vote not found' });
+            // הקונטרולר מפעיל את הפונקציה המתאימה מהמודל
+            const affectedRows = await Vote.delete(userId, itemType, itemId);
+
+            if (affectedRows > 0) {
+                res.status(200).json({ success: true, message: 'Vote removed successfully' });
+            } else {
+                res.status(404).json({ success: false, message: 'Vote not found' });
+            }
+
+        } catch (error) {
+            console.error('Error in votesController.deleteVote:', error);
+            res.status(500).json({ success: false, message: 'Internal server error' });
         }
-
-    } catch (error) {
-        console.error('Error in votesController.deleteVote:', error);
-        res.status(500).json({ success: false, message: 'Internal server error' });
     }
-}
 };
 
 module.exports = votesController;

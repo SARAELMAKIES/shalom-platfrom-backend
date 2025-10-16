@@ -21,8 +21,6 @@ CREATE TABLE IF NOT EXISTS categories (
 CREATE TABLE IF NOT EXISTS locations (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
-    lat DECIMAL(10, 8) NOT NULL,
-    lng DECIMAL(11, 8) NOT NULL,
     description TEXT,
     images JSON,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -57,6 +55,7 @@ CREATE TABLE IF NOT EXISTS comments (
     user_id VARCHAR(255) NOT NULL,
     content TEXT NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    parent_id INT DEFAULT NULL,
     FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(firebase_uid) ON DELETE CASCADE ON UPDATE CASCADE
@@ -304,25 +303,76 @@ ALTER TABLE reports
 ADD COLUMN category_id INT,
 ADD CONSTRAINT fk_reports_category FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL ON UPDATE CASCADE;
 
+-- הוספת עמודה item_id לטבלה logs אם לא קיימת
+SET @col_exists := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_NAME = 'logs' AND COLUMN_NAME = 'item_id'
+);
+SET @sql := IF(@col_exists = 0,
+  'ALTER TABLE logs ADD COLUMN item_id INT;',
+  'SELECT "column item_id already exists in logs";'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 CREATE TABLE IF NOT EXISTS report_reasons (
     id INT AUTO_INCREMENT PRIMARY KEY,
     reason_key VARCHAR(50) NOT NULL UNIQUE,
-    description_he VARCHAR(255) NOT NULL
+    description_he VARCHAR(255) NOT NULL,
+    description_en VARCHAR(255) NOT NULL
 );
 
-INSERT INTO report_reasons (reason_key, description_he) VALUES
-('offensive_content', 'תוכן פוגעני או מעליב'),
-('hate_speech', 'דברי שנאה או הסתה'),
-('misleading_info', 'מידע שגוי או מטעה'),
-('inappropriate_content', 'תוכן לא ראוי/בלתי הולם'),
-('incorrect_location', 'מיקום שגוי או לא קיים'),
-('duplicate_spam', 'תוכן כפול או ספאם'),
-('privacy_violation', 'פגיעה בפרטיות או מידע רגיש'),
-('irrelevant_fake_images', 'תמונות לא רלוונטיות / מזויפות'),
-('unauthorized_commercial', 'פרסום מסחרי לא מורשה'),
-('other', 'אחר (פרט)');
+INSERT INTO report_reasons (reason_key, description_he, description_en) VALUES
+('offensive_content', 'תוכן פוגעני או מעליב', 'Offensive or insulting content'),
+('hate_speech', 'דברי שנאה או הסתה', 'Hate speech or incitement'),
+('misleading_info', 'מידע שגוי או מטעה', 'Misleading or incorrect information'),
+('inappropriate_content', 'תוכן לא ראוי/בלתי הולם', 'Inappropriate or unsuitable content'),
+('incorrect_location', 'מיקום שגוי או לא קיים', 'Incorrect or non-existent location'),
+('duplicate_spam', 'תוכן כפול או ספאם', 'Duplicate content or spam'),
+('privacy_violation', 'פגיעה בפרטיות או מידע רגיש', 'Privacy violation or sensitive information'),
+('irrelevant_fake_images', 'תמונות לא רלוונטיות / מזויפות', 'Irrelevant or fake images'),
+('unauthorized_commercial', 'פרסום מסחרי לא מורשה', 'Unauthorized commercial advertisement'),
+('other', 'אחר (פרט)', 'Other (please specify)');
 
 
 -- ALTER TABLE users
 -- ADD COLUMN password VARCHAR(255) NOT NULL;
 ALTER TABLE users DROP COLUMN password;
+
+ALTER TABLE drafts
+ADD COLUMN images JSON;
+
+ALTER TABLE locations DROP COLUMN lat;
+ALTER TABLE locations DROP COLUMN lng;
+
+-- הוספת משתמש אדמין ראשי אם לא קיים
+INSERT INTO users (firebase_uid, name, email, role, created_at)
+VALUES ('admin-1', 'מנהל מערכת', 'admin@gmail.com', 'admin', NOW())
+ON DUPLICATE KEY UPDATE name = VALUES(name), role = VALUES(role);
+
+-- Add column 'address' to locations if not exists
+SET @col_exists := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_NAME = 'locations' AND COLUMN_NAME = 'address'
+);
+SET @sql := IF(@col_exists = 0,
+  'ALTER TABLE locations ADD COLUMN address VARCHAR(255) DEFAULT NULL;',
+  'SELECT "column address already exists in locations";'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- Add column 'address' to users only if it does not exist
+SET @col_exists := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_NAME = 'users' AND COLUMN_NAME = 'address'
+);
+SET @sql := IF(@col_exists = 0,
+  'ALTER TABLE users ADD COLUMN address VARCHAR(255) DEFAULT NULL;',
+  'SELECT "column address already exists in users";'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

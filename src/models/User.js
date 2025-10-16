@@ -5,18 +5,15 @@ const bcrypt = require('bcryptjs');
 
 class User {
     static async create(userData) {
-        const { firebase_uid, name, email, role, city, created_at } = userData;
+        const { firebase_uid, name, email, role, city, address, created_at } = userData;
         const createdAt = created_at || new Date();
 
-        // 1. הוספת שדה "password_placeholder" לטבלה שלך במקום "password" האמיתי.
-        // אנחנו לא צריכים לשמור את הסיסמה בפועל בגלל Firebase.
         const sql = `
-        INSERT INTO users (firebase_uid, name, email, role, city, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO users (firebase_uid, name, email, role, city, address, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
     `;
 
-        // 2. הסרת "password" מתוך רשימת הערכים
-        const values = [firebase_uid, name, email, role || 'user', city || null, createdAt];
+        const values = [firebase_uid, name, email, role || 'user', city || null, address || null, createdAt];
 
         try {
             const [result] = await db.execute(sql, values);
@@ -45,16 +42,20 @@ class User {
         try {
             const sql = `
                 SELECT 
-                    firebase_uid, 
-                    name, 
-                    email, 
-                    role, 
-                    city, 
-                    created_at 
+                    u.firebase_uid, 
+                    u.name, 
+                    u.email, 
+                    u.role, 
+                    u.city, 
+                    u.address, 
+                    u.created_at,
+                    (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.firebase_uid AND p.is_deleted = FALSE) AS posts_count,
+                    (SELECT COUNT(*) FROM locations l WHERE l.user_id = u.firebase_uid AND l.is_deleted = FALSE) AS locations_count,
+                    (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.firebase_uid) AS comments_count
                 FROM 
-                    users 
+                    users u
                 WHERE 
-                    firebase_uid = ?
+                    u.firebase_uid = ?
             `;
             const [rows] = await db.execute(sql, [firebaseUid]);
             if (rows.length > 0) {
@@ -208,7 +209,14 @@ class User {
     }
 
     static async getAll() {
-        const sql = `SELECT firebase_uid, name, email, role, city, created_at FROM users ORDER BY created_at DESC`;
+        const sql = `
+            SELECT u.firebase_uid, u.name, u.email, u.role, u.city, u.created_at,
+                (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.firebase_uid AND p.is_deleted = FALSE) AS posts_count,
+                (SELECT COUNT(*) FROM locations l WHERE l.user_id = u.firebase_uid AND l.is_deleted = FALSE) AS locations_count,
+                (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.firebase_uid) AS comments_count
+            FROM users u
+            ORDER BY u.created_at DESC
+        `;
         const [rows] = await db.execute(sql);
         return rows.map(row => ({
             ...row,
@@ -243,5 +251,12 @@ class User {
         return await bcrypt.compare(plainPassword, hashedPassword);
     }
 }
+
+// הוספת פונקציה לשליפת משתמש לפי user_id
+User.getById = async (user_id) => {
+  const query = `SELECT * FROM users WHERE firebase_uid = ? LIMIT 1`;
+  const [rows] = await db.query(query, [user_id]);
+  return rows[0] || null;
+};
 
 module.exports = User;
